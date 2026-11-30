@@ -317,9 +317,14 @@ impl Shell {
         // Files dropped anywhere upload into the current folder.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
-            self.page = Page::Files;
-            self.files.start_upload(ctx, session, dropped);
+            self.send_files(ctx, session, dropped);
         }
         lock
+    }
+
+    /// Dropped or sent from Explorer: the upload review for the current folder.
+    pub fn send_files(&mut self, ctx: &AppCtx, session: &Arc<Session>, paths: Vec<std::path::PathBuf>) {
+        self.page = Page::Files;
+        self.files.start_upload(ctx, session, paths);
     }
 }

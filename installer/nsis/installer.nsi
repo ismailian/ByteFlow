@@ -543,6 +543,13 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  ; Explorer context menu: "Send to ByteFlow" on any file (per user).
+  ; Each selected file launches the exe, which hands it to the running one.
+  WriteRegStr SHCTX "Software\Classes\*\shell\ByteFlow" "" "Send to ByteFlow"
+  WriteRegStr SHCTX "Software\Classes\*\shell\ByteFlow" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr SHCTX "Software\Classes\*\shell\ByteFlow" "MultiSelectModel" "Player"
+  WriteRegStr SHCTX "Software\Classes\*\shell\ByteFlow\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -642,6 +649,9 @@ Section Uninstall
       DeleteRegKey SHCTX "Software\Classes\\{{protocol}}"
     !endif
   {{/each}}
+
+  ; Remove the Explorer context menu entry
+  DeleteRegKey SHCTX "Software\Classes\*\shell\ByteFlow"
 
   ; Delete uninstaller
   Delete "$INSTDIR\uninstall.exe"

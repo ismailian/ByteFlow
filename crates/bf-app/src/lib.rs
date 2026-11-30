@@ -14,6 +14,7 @@ pub mod cache_service;
 pub mod core;
 pub mod encryption;
 pub mod fileops;
+pub mod gdrive;
 pub mod overview;
 pub mod prefs;
 pub mod session;

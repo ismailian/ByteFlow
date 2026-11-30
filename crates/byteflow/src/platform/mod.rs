@@ -5,6 +5,7 @@ pub mod instance;
 pub mod media;
 pub mod oslock;
 pub mod placement;
+pub mod tray;
 pub mod update;
 pub mod window;
 

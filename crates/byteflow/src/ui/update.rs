@@ -111,6 +111,7 @@ impl Updater {
                         platform::update::install_and_restart(&path).map_err(|e| format!("could not start the installer: {e}"))
                     }) {
                         Ok(()) => {
+                            platform::tray::allow_close();
                             egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             State::Restarting
                         }

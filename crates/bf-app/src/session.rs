@@ -18,6 +18,7 @@ use crate::core::Core;
 use crate::encryption::EncryptionEngine;
 use crate::encryption::keys::LoadedKeys;
 use crate::fileops::FileOps;
+use crate::gdrive::DriveService;
 use crate::overview::OverviewController;
 use crate::sharing::SharingService;
 use crate::sync::SyncService;
@@ -58,6 +59,7 @@ pub struct Session {
     pub uploads: Arc<UploadService>,
     pub sync: Arc<SyncService>,
     pub sharing: Arc<SharingService>,
+    pub drive: Arc<DriveService>,
     pub cancel: CancellationToken,
 }
 
@@ -85,6 +87,7 @@ impl Session {
         let uploads = UploadService::new(client.clone(), encryption.clone(), transfers.clone(), core.paths.temp_sub("enc_upload"));
         let sync = SyncService::new(stores.app_db.clone(), client.clone(), uploads.clone(), encryption.clone(), notifier.clone());
         let sharing = SharingService::new(stores.app_db.clone(), client.clone(), notifier.clone());
+        let drive = DriveService::new(core.vault.clone(), &stores.id, uploads.clone(), core.prefs.clone(), encryption.clone(), core.paths.temp_sub("gdrive"), notifier.clone());
 
         let session = Arc::new(Self {
             core: core.clone(),
@@ -102,6 +105,7 @@ impl Session {
             uploads,
             sync,
             sharing,
+            drive,
             cancel,
         });
         session.wire();
@@ -110,6 +114,7 @@ impl Session {
         session.overview.reload().await;
         session.sharing.reload().await;
         session.sync.reload().await;
+        session.drive.start(session.cancel.child_token());
         Ok(session)
     }
 
@@ -123,6 +128,7 @@ impl Session {
             browser: self.browser.clone(),
             overview: self.overview.clone(),
             sync: self.sync.clone(),
+            drive: self.drive.clone(),
         }));
         let cache = self.stores.cache_db.clone();
         self.encryption.set_index_hook(Arc::new(move |key: String, epoch: Option<i64>| {

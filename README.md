@@ -63,6 +63,24 @@ serves the newest installer and the site needs no change per release.
 Offline or no manifest: nothing is shown. (0.5.0 alone looked for the
 manifest on the website instead.)
 
+**Send to ByteFlow.** The installer adds a "Send to ByteFlow" entry to
+Explorer's right-click menu for files (`HKCU\Software\Classes\*\shell\ByteFlow`,
+removed on uninstall). Each selected file launches `byteflow.exe <path>`; the
+path is written to `%TEMP%\byteflow\inbox` and the running instance picks it
+up and opens the upload review for the current folder (after unlock and
+opening a bucket, if needed).
+
+**Google Drive.** Sync → Google Drive pulls new and modified files from a
+Drive folder (or the whole Drive) into the open bucket every 1–60 minutes,
+filtered by name prefix and file type, under a bucket prefix. Optionally the
+Drive copy goes to the Drive trash once its upload has completed. It uses the
+owner's own OAuth client (Google Cloud console: enable the Drive API, create
+an OAuth client ID of type *Desktop app*); sign-in is PKCE with a loopback
+redirect, and the refresh token and settings are kept per bucket in secure
+storage. Pulling only runs while the vault is unlocked and that bucket is
+open; native Google Docs/Sheets are skipped (no file bytes), and subfolders
+of the chosen folder are not walked.
+
 **Window.** The first launch opens centred at 70 % × 80 % of the screen; later
 launches reopen at the last position and size (normal state only, and only if
 that spot is still on a connected monitor). Stored in

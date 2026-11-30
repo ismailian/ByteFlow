@@ -82,3 +82,57 @@ mod imp {
 pub fn acquire(on_focus: impl Fn() + Send + 'static) -> Option<InstanceGuard> {
     imp::acquire(on_focus)
 }
+
+/// Files handed over on the command line (Explorer's "Send to ByteFlow").
+/// Every launch drops them into `inbox` *before* signalling the running
+/// instance, so a burst of launches from a multi-select loses nothing even
+/// while the first instance is still starting.
+pub fn post(inbox: &std::path::Path, files: &[std::path::PathBuf]) {
+    if files.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(inbox);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let name = format!("{nanos}-{}", std::process::id());
+    // shortcut: lossy UTF-8 paths, a path with unpaired UTF-16 surrogates is skipped; switch to a wide encoding if that ever matters.
+    let body = files.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+    let part = inbox.join(format!("{name}.part"));
+    // Written then renamed, so the reader never sees half a list.
+    if std::fs::write(&part, body).is_ok() {
+        let _ = std::fs::rename(&part, inbox.join(format!("{name}.txt")));
+    }
+}
+
+/// Everything posted so far (consumed).
+pub fn take(inbox: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(dir) = std::fs::read_dir(inbox) else { return vec![] };
+    let mut lists: Vec<std::path::PathBuf> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect();
+    lists.sort();
+    let mut out = vec![];
+    for l in lists {
+        if let Ok(s) = std::fs::read_to_string(&l) {
+            out.extend(s.lines().filter(|x| !x.is_empty()).map(std::path::PathBuf::from).filter(|p| p.is_file()));
+        }
+        let _ = std::fs::remove_file(&l);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inbox_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.txt"), d.path().join("b c.bin"));
+        std::fs::write(&a, b"1").unwrap();
+        std::fs::write(&b, b"2").unwrap();
+        let inbox = d.path().join("inbox");
+        super::post(&inbox, &[a.clone()]);
+        super::post(&inbox, &[b.clone(), d.path().join("missing")]);
+        super::post(&inbox, &[]);
+        let mut got = super::take(&inbox);
+        got.sort();
+        assert_eq!(got, vec![a, b]);
+        assert!(super::take(&inbox).is_empty());
+    }
+}

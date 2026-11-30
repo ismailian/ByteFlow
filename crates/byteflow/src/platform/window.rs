@@ -7,6 +7,15 @@
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+/// The native window handle (Windows), for the tray.
+pub fn hwnd(handle: &impl HasWindowHandle) -> Option<isize> {
+    match handle.window_handle().ok()?.as_raw() {
+        #[cfg(windows)]
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+
 pub fn exclude_from_capture(handle: &impl HasWindowHandle) -> bool {
     // dev-env builds only (never shipped): allow screenshots for UI work.
     if cfg!(feature = "dev-env") && std::env::var_os("BYTEFLOW_DEV_ALLOW_CAPTURE").is_some() {

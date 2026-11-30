@@ -16,7 +16,7 @@ serde_json.workspace = true
 parking_lot.workspace = true
 bytes.workspace = true
 futures.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 chrono.workspace = true
 walkdir.workspace = true
@@ -29,6 +29,8 @@ reqwest.workspace = true
 rustls.workspace = true
 sha2.workspace = true
 hex.workspace = true
+# Google Drive pull (gdrive.rs).
+percent-encoding.workspace = true
 jpeg-decoder = { version = "0.3", default-features = false }
 
 [dev-dependencies]

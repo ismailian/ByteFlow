@@ -69,7 +69,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     matches!((parse_version(candidate), parse_version(current)), (Some(a), Some(b)) if a > b)
 }
 
-fn client(read_timeout: Duration) -> AppResult<reqwest::Client> {
+pub(crate) fn client(read_timeout: Duration) -> AppResult<reqwest::Client> {
     static TLS_INIT: Once = Once::new();
     TLS_INIT.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();

@@ -77,6 +77,7 @@ embed-resource = "3"
 [dev-dependencies]
 # Font coverage checks (already in the tree through epaint).
 skrifa = "0.44"
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -86,6 +87,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
     "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Threading",

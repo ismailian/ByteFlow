@@ -13,6 +13,7 @@ use bf_data::r2::HeadInfo;
 use crate::browser::BrowserController;
 use crate::cache_service::BucketCacheService;
 use crate::encryption::EncryptionEngine;
+use crate::gdrive::DriveService;
 use crate::overview::OverviewController;
 use crate::session::ClientHandle;
 use crate::sync::SyncService;
@@ -97,6 +98,7 @@ pub struct SessionTransferHooks {
     pub browser: Arc<BrowserController>,
     pub overview: Arc<OverviewController>,
     pub sync: Arc<SyncService>,
+    pub drive: Arc<DriveService>,
 }
 
 impl TransferHooks for SessionTransferHooks {
@@ -115,12 +117,13 @@ impl TransferHooks for SessionTransferHooks {
             e.encrypted = true;
             e.key_epoch = Some(epoch);
         }
-        let (cache, browser, overview, sync, row) =
-            (self.cache.clone(), self.browser.clone(), self.overview.clone(), self.sync.clone(), row.clone());
+        let (cache, browser, overview, sync, drive, row) =
+            (self.cache.clone(), self.browser.clone(), self.overview.clone(), self.sync.clone(), self.drive.clone(), row.clone());
         tokio::spawn(async move {
             let _ = cache.upsert_entry(e).await;
             let _ = BucketCacheService::cache_ancestor_folders(&cache, &row.remote_key).await;
             sync.on_upload_completed(&row).await;
+            drive.on_upload_completed(&row).await;
             browser.reload().await;
             overview.reload().await;
         });

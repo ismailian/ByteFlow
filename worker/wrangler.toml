@@ -1,0 +1,42 @@
+name = "byteflow-gdrive"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+# Cron only: no public URL.
+workers_dev = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "your-byteflow-bucket"
+
+# Cursor and seen-list between runs. Create with:
+#   npx wrangler kv namespace create STATE
+[[kv_namespaces]]
+binding = "STATE"
+id = "your-kv-namespace-id"
+
+[vars]
+# Folder ID or a drive.google.com/.../folders/<id> link. Empty = whole Drive.
+FOLDER = ""
+# drive | trash | both
+SOURCE = "drive"
+# Only names starting with this. Empty = any.
+NAME_PREFIX = ""
+# Comma-separated, e.g. "pdf,jpg". Empty = any type.
+EXTENSIONS = ""
+# Key prefix in the bucket (same default as the app).
+REMOTE_PREFIX = "gdrive/"
+# After a file lands in R2: Drive files go to the Drive trash, trashed ones
+# are deleted for good.
+DELETE_AFTER_FETCH = "false"
+# Leftovers continue next run. Keep MAX_RUN_SECONDS under the cron interval
+# so runs don't overlap; each file costs ~2-3 subrequests (free plan: 50/run).
+MAX_FILES_PER_RUN = "15"
+MAX_RUN_SECONDS = "240"
+
+# Secrets (never in this file):
+#   npx wrangler secret put GOOGLE_CLIENT_ID
+#   npx wrangler secret put GOOGLE_CLIENT_SECRET
+#   npx wrangler secret put GOOGLE_REFRESH_TOKEN

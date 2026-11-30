@@ -33,10 +33,16 @@ pub struct ByteFlowApp {
     placement: platform::placement::Placement,
     updater: Updater,
     last_place_save: Instant,
+    /// Explorer hand-off folder (see `platform::instance::post`).
+    inbox: std::path::PathBuf,
+    inbox_checked: bool,
+    /// Sent files waiting for an open bucket.
+    pending_send: Vec<std::path::PathBuf>,
+    tray_bound: bool,
 }
 
 impl ByteFlowApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Handle, core: Arc<Core>, instance: InstanceGuard, placement: platform::placement::Placement) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Handle, core: Arc<Core>, instance: InstanceGuard, placement: platform::placement::Placement, inbox: std::path::PathBuf) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         let auth = AuthController::new(core.clone());
         let ctx = AppCtx { rt, auth: auth.clone(), core, egui: cc.egui_ctx.clone(), toasts: Toasts::default() };
@@ -56,6 +62,7 @@ impl ByteFlowApp {
         // Apply capture exclusion as early as possible.
         let capture_applied = platform::window::exclude_from_capture(cc);
         let updater = Updater::start(&ctx);
+        platform::tray::spawn();
         Self {
             ctx,
             onboarding: Onboarding::default(),
@@ -71,7 +78,28 @@ impl ByteFlowApp {
             placement,
             updater,
             last_place_save: Instant::now(),
+            inbox,
+            inbox_checked: false,
+            pending_send: vec![],
+            tray_bound: false,
         }
+    }
+
+    /// Close button: hide to the tray. A hidden window gets no frames, so the
+    /// idle auto-lock and OS-lock checks run here until it's shown again.
+    fn hide_to_tray(&mut self) {
+        platform::tray::hide_main();
+        let (auth, os_locked, since) = (self.ctx.auth.clone(), self.os_locked.clone(), self.last_activity);
+        let timeout = Duration::from_secs(self.ctx.prefs().auto_lock_seconds);
+        self.ctx.spawn(async move {
+            while platform::tray::hidden() {
+                if os_locked.load(Ordering::SeqCst) || since.elapsed() >= timeout {
+                    auth.lock().await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
     }
 
     fn lock_now(&mut self) {
@@ -170,6 +198,16 @@ impl eframe::App for ByteFlowApp {
         if !self.capture_applied {
             self.capture_applied = platform::window::exclude_from_capture(frame);
         }
+        if !self.tray_bound
+            && let Some(h) = platform::window::hwnd(frame)
+        {
+            platform::tray::set_main(h);
+            self.tray_bound = true;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && platform::tray::active() && !platform::tray::quitting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_to_tray();
+        }
         #[cfg(feature = "dev-env")]
         if let Some(z) = crate::demo::env("BYTEFLOW_DEV_ZOOM").and_then(|z| z.parse::<f32>().ok())
             && (ctx.zoom_factor() - z).abs() > 0.001
@@ -181,9 +219,20 @@ impl eframe::App for ByteFlowApp {
             theme::apply(&ctx, mode);
             self.theme_mode = Some(mode);
         }
-        if self.instance.focus_requested.swap(false, Ordering::SeqCst) {
+        let focus = self.instance.focus_requested.swap(false, Ordering::SeqCst);
+        if focus {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if focus || !self.inbox_checked {
+            self.inbox_checked = true;
+            let sent = platform::instance::take(&self.inbox);
+            if !sent.is_empty() {
+                self.pending_send.extend(sent);
+                if self.ctx.session().is_none() {
+                    self.ctx.toasts.info(format!("{} file(s) from Explorer will upload once a bucket is open.", self.pending_send.len()));
+                }
+            }
         }
         self.track_activity(&ctx);
 
@@ -248,6 +297,9 @@ impl eframe::App for ByteFlowApp {
                     self.last_activity = Instant::now();
                 }
                 let shell = self.shell.as_mut().expect("set above");
+                if !self.pending_send.is_empty() {
+                    shell.send_files(&self.ctx, &session, std::mem::take(&mut self.pending_send));
+                }
                 let lock = shell.ui(ui, &self.ctx, &session);
                 if lock {
                     self.lock_now();
@@ -262,6 +314,7 @@ impl eframe::App for ByteFlowApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        platform::tray::remove();
         self.placement.save();
         // Flush progress/state and wipe session keys before the process ends.
         let auth = self.ctx.auth.clone();
