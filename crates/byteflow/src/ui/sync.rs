@@ -56,10 +56,19 @@ impl SyncPage {
             widgets::hint(ui, "Pulls new and changed files from your Drive into this bucket while it's open, every few minutes.");
             ui.add_space(4.0);
             if !saved.connected() {
-                widgets::hint(ui, "Uses your own OAuth client: Google Cloud console → APIs & Services → enable the Drive API, then Credentials → OAuth client ID → Desktop app.");
-                widgets::field(ui, "Client ID", |ui| widgets::text_field(ui, &mut d.client_id, "….apps.googleusercontent.com"));
-                widgets::field(ui, "Client secret", |ui| widgets::password_field(ui, &mut d.client_secret, "GOCSPX-…"));
-                if widgets::primary_enabled(ui, !busy && !d.client_id.trim().is_empty(), "Connect Google account").clicked() {
+                let own_fields = |ui: &mut egui::Ui, d: &mut bf_app::gdrive::DriveConfig| {
+                    widgets::hint(ui, "Google Cloud console → APIs & Services → enable the Drive API, then Credentials → OAuth client ID → Desktop app.");
+                    widgets::field(ui, "Client ID", |ui| widgets::text_field(ui, &mut d.client_id, "….apps.googleusercontent.com"));
+                    widgets::field(ui, "Client secret", |ui| widgets::password_field(ui, &mut d.client_secret, "GOCSPX-…"));
+                };
+                if bf_app::gdrive::BUILTIN_CLIENT.is_some() {
+                    egui::CollapsingHeader::new("Advanced: use my own OAuth client").show(ui, |ui| own_fields(ui, d));
+                    ui.add_space(4.0);
+                } else {
+                    own_fields(ui, d);
+                }
+                let ready = bf_app::gdrive::BUILTIN_CLIENT.is_some() || !d.client_id.trim().is_empty();
+                if widgets::primary_enabled(ui, !busy && ready, "Connect Google account").clicked() {
                     let (id, secret) = (d.client_id.clone(), d.client_secret.clone());
                     let dr = drive.clone();
                     self.drive_task = Some(ctx.task(async move {
@@ -90,20 +99,19 @@ impl SyncPage {
                     }
                 })
             });
-            ui.horizontal(|ui| {
-                widgets::field(ui, "Name starts with", |ui| widgets::text_field(ui, &mut d.name_prefix, "e.g. scan_"));
-                widgets::field(ui, "File types", |ui| widgets::text_field(ui, &mut d.extensions, "e.g. pdf, jpg (empty = all)"));
+            ui.add_space(6.0);
+            widgets::field(ui, "Name starts with", |ui| widgets::text_field(ui, &mut d.name_prefix, "e.g. scan_"));
+            widgets::field(ui, "File types", |ui| widgets::text_field(ui, &mut d.extensions, "e.g. pdf, jpg (empty = all)"));
+            ui.add_space(6.0);
+            widgets::field(ui, "Bucket prefix", |ui| widgets::text_field(ui, &mut d.remote_prefix, "e.g. gdrive/"));
+            widgets::field(ui, "Check every", |ui| {
+                egui::ComboBox::from_id_salt("gdrive-interval").selected_text(format!("{} min", d.interval_minutes)).show_ui(ui, |ui| {
+                    for m in INTERVAL_OPTIONS {
+                        ui.selectable_value(&mut d.interval_minutes, m, format!("{m} min"));
+                    }
+                })
             });
-            ui.horizontal(|ui| {
-                widgets::field(ui, "Bucket prefix", |ui| widgets::text_field(ui, &mut d.remote_prefix, "e.g. gdrive/"));
-                widgets::field(ui, "Check every", |ui| {
-                    egui::ComboBox::from_id_salt("gdrive-interval").selected_text(format!("{} min", d.interval_minutes)).show_ui(ui, |ui| {
-                        for m in INTERVAL_OPTIONS {
-                            ui.selectable_value(&mut d.interval_minutes, m, format!("{m} min"));
-                        }
-                    })
-                });
-            });
+            ui.add_space(6.0);
             ui.checkbox(&mut d.delete_after_fetch, "Delete from Drive after the upload completes");
             if d.delete_after_fetch {
                 widgets::hint(ui, "Pulled files are moved to the Drive trash (recoverable there for 30 days). Files pulled from the trash are deleted for good.");

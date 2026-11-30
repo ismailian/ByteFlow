@@ -106,9 +106,27 @@ impl Default for DriveConfig {
     }
 }
 
+/// ByteFlow's own OAuth client, compiled in by scripts/build.ps1 (from the
+/// git-ignored `.google-oauth`). A desktop client's secret isn't confidential.
+pub const BUILTIN_CLIENT: Option<(&str, &str)> = match (option_env!("BYTEFLOW_GOOGLE_CLIENT_ID"), option_env!("BYTEFLOW_GOOGLE_CLIENT_SECRET")) {
+    (Some(id), Some(secret)) => Some((id, secret)),
+    _ => None,
+};
+
 impl DriveConfig {
     pub fn connected(&self) -> bool {
         self.refresh_token.is_some()
+    }
+
+    /// The user's own client if they entered one, else the built-in one.
+    /// Refresh tokens are tied to the client that issued them, so this must
+    /// stay the same between `connect` and later refreshes.
+    fn client(&self) -> Option<(String, String)> {
+        let id = self.client_id.trim();
+        if !id.is_empty() {
+            return Some((id.to_string(), self.client_secret.trim().to_string()));
+        }
+        BUILTIN_CLIENT.map(|(i, s)| (i.to_string(), s.to_string()))
     }
 
     fn filters_differ(&self, o: &Self) -> bool {
@@ -311,10 +329,7 @@ impl DriveService {
     /// redirects back to a one-shot listener on 127.0.0.1.
     pub async fn connect(&self, open: impl FnOnce(&str) + Send) -> AppResult<()> {
         let cfg = self.config();
-        let (id, secret) = (cfg.client_id.trim().to_string(), cfg.client_secret.trim().to_string());
-        if id.is_empty() {
-            return Err(AppFailure::unknown("Enter your OAuth client ID first."));
-        }
+        let (id, secret) = cfg.client().ok_or_else(|| AppFailure::unknown("Enter your OAuth client ID first."))?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| AppFailure::io("sign-in listener", e))?;
         let port = listener.local_addr().map_err(|e| AppFailure::io("sign-in listener", e))?.port();
         let redirect = format!("http://127.0.0.1:{port}");
@@ -365,11 +380,12 @@ impl DriveService {
             return Ok(t.clone());
         }
         let cfg = self.config();
+        let (id, secret) = cfg.client().ok_or_else(|| AppFailure::permission("Google Drive isn't connected."))?;
         let rt = cfg.refresh_token.ok_or_else(|| AppFailure::permission("Google Drive isn't connected."))?;
         let body = form(&[
             ("refresh_token", &rt),
-            ("client_id", cfg.client_id.trim()),
-            ("client_secret", cfg.client_secret.trim()),
+            ("client_id", &id),
+            ("client_secret", &secret),
             ("grant_type", "refresh_token"),
         ]);
         let t = self.token_request(body).await?;
@@ -572,6 +588,14 @@ fn parse_query(target: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_client_wins_over_builtin() {
+        let own = DriveConfig { client_id: " me.apps ".into(), client_secret: "s".into(), ..Default::default() };
+        assert_eq!(own.client(), Some(("me.apps".into(), "s".into())));
+        let none = DriveConfig::default();
+        assert_eq!(none.client(), BUILTIN_CLIENT.map(|(i, s)| (i.to_string(), s.to_string())));
+    }
 
     #[test]
     fn filters() {

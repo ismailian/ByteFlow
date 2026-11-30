@@ -41,6 +41,17 @@ function Invoke-Cargo {
     if ($LASTEXITCODE -ne 0) { throw "cargo $($args -join ' ') failed (exit $LASTEXITCODE)." }
 }
 
+# ByteFlow's own Google OAuth client, compiled in (bf-app gdrive.rs). Kept out
+# of git in .google-oauth: BYTEFLOW_GOOGLE_CLIENT_ID=... / _SECRET=... lines.
+$oauth = Join-Path $root '.google-oauth'
+if (Test-Path $oauth) {
+    foreach ($line in Get-Content $oauth) {
+        if ($line -match '^\s*(BYTEFLOW_GOOGLE_CLIENT_(ID|SECRET))\s*=\s*(.+?)\s*$') { Set-Item "env:$($Matches[1])" $Matches[3] }
+    }
+} else {
+    Write-Warning "No .google-oauth: this build has no built-in Google client (users must bring their own)."
+}
+
 $v = Get-WorkspaceVersion
 if ($Bump) {
     switch ($Bump) {
