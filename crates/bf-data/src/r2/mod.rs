@@ -4,6 +4,7 @@
 pub mod client;
 pub mod config;
 pub mod failure;
+pub mod mask;
 pub mod sigv4;
 pub mod xml;
 

@@ -94,13 +94,13 @@ pub fn is_encrypted_file(path: &Path) -> bool {
 
 // ---------------------------------------------------------------- header --
 
-struct Cursor<'a> {
-    b: &'a [u8],
-    at: usize,
+pub(crate) struct Cursor<'a> {
+    pub(crate) b: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> AppResult<&'a [u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> AppResult<&'a [u8]> {
         if self.at + n > self.b.len() {
             return Err(AppFailure::crypto("short header"));
         }
@@ -133,7 +133,7 @@ fn take_magic(c: &mut Cursor<'_>) -> AppResult<bool> {
 }
 
 /// Untrusted-header bounds are checked before any allocation or KDF.
-fn take_kdf(c: &mut Cursor<'_>) -> AppResult<KdfInfo> {
+pub(crate) fn take_kdf(c: &mut Cursor<'_>) -> AppResult<KdfInfo> {
     let salt_len = c.u8()? as usize;
     if salt_len == 0 || salt_len > MAX_KDF_SALT_LEN {
         return Err(AppFailure::crypto("corrupt KDF header"));
@@ -157,7 +157,7 @@ fn take_kdf(c: &mut Cursor<'_>) -> AppResult<KdfInfo> {
     })
 }
 
-fn take_wrap(c: &mut Cursor<'_>) -> AppResult<Vec<u8>> {
+pub(crate) fn take_wrap(c: &mut Cursor<'_>) -> AppResult<Vec<u8>> {
     let len = c.u16()? as usize;
     if !(MIN_WRAP_LEN..=MAX_WRAP_LEN).contains(&len) {
         return Err(AppFailure::crypto("corrupt key header"));

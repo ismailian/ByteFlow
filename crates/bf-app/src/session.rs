@@ -19,6 +19,7 @@ use crate::encryption::EncryptionEngine;
 use crate::encryption::keys::LoadedKeys;
 use crate::fileops::FileOps;
 use crate::gdrive::DriveService;
+use crate::masking::{MASK_STATE_FILE, MaskService, NameMasker};
 use crate::overview::OverviewController;
 use crate::sharing::SharingService;
 use crate::sync::SyncService;
@@ -60,17 +61,20 @@ pub struct Session {
     pub sync: Arc<SyncService>,
     pub sharing: Arc<SharingService>,
     pub drive: Arc<DriveService>,
+    pub masking: Arc<MaskService>,
     pub cancel: CancellationToken,
 }
 
 impl Session {
     pub async fn start(core: Arc<Core>, stores: Arc<BucketStores>, config: R2Config, keys: LoadedKeys) -> AppResult<Arc<Self>> {
-        let client = ClientHandle::new(R2Client::new(&config)?);
+        let masker = NameMasker::load(stores.encryption_state.with_file_name(MASK_STATE_FILE));
+        let client = ClientHandle::new(R2Client::new(&config)?.with_mask(masker.clone()));
         let cancel = CancellationToken::new();
         let prefs = core.prefs.get();
         let notifier = core.notifier.clone();
 
         let encryption = EncryptionEngine::start(core.clone(), &stores, client.clone(), keys, cancel.child_token()).await;
+        let masking = MaskService::start(masker, client.clone(), encryption.clone(), notifier.clone(), cancel.child_token());
         let thumbs = ThumbnailService::new(stores.thumbs.clone(), encryption.clone(), notifier.clone(), cancel.child_token());
         let transfers = TransferEngine::new(
             stores.app_db.clone(),
@@ -106,6 +110,7 @@ impl Session {
             sync,
             sharing,
             drive,
+            masking,
             cancel,
         });
         session.wire();
@@ -156,7 +161,7 @@ impl Session {
 
     /// Hot-swap credentials (config edit, §13).
     pub fn swap_config(&self, cfg: R2Config) -> AppResult<()> {
-        self.client.set(R2Client::new(&cfg)?);
+        self.client.set(R2Client::new(&cfg)?.with_mask(self.masking.masker()));
         *self.config.write() = cfg;
         Ok(())
     }

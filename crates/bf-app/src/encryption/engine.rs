@@ -207,6 +207,13 @@ impl EncryptionEngine {
     pub fn removing(&self) -> bool {
         self.store.read(|s| s.removing)
     }
+    /// The key new names are sealed with: the rotation target while a key
+    /// change runs, else the active key. `None` when not loaded or pre-v2.
+    pub fn name_key(&self) -> Option<Arc<EpochKey>> {
+        let epoch = self.store.read(|s| s.rekey_to_epoch.or(s.active_epoch))?;
+        self.session.get(epoch).filter(|k| k.kdf.is_some())
+    }
+
     pub fn keys_loaded(&self) -> bool {
         self.active_epoch().is_some_and(|e| self.session.get(e).is_some())
     }
@@ -528,6 +535,23 @@ impl EncryptionEngine {
             self.bump();
         }
 
+        self.resolve_external(&info).await
+    }
+
+    /// Key resolution for a header that isn't an object body (a masked
+    /// name): any loaded epoch, then the external-key steps. No index writes.
+    pub async fn resolve_info(&self, info: &file_crypto::ObjectKeyInfo) -> AppResult<SecretBytes> {
+        for (_, k) in self.session.all() {
+            if file_crypto::opens_with_info(info, &k.key) {
+                return Ok(zeroize::Zeroizing::new(k.key.to_vec()));
+            }
+        }
+        self.resolve_external(info).await
+    }
+
+    /// Steps 2–4 of §9.9: session external keys, the sealed table, the passphrase.
+    async fn resolve_external(&self, info: &file_crypto::ObjectKeyInfo) -> AppResult<SecretBytes> {
+        let info = info.clone();
         let Some(salt_id) = info.kdf_salt_id() else {
             return Err(AppFailure::crypto(LEGACY_FORMAT_MESSAGE));
         };

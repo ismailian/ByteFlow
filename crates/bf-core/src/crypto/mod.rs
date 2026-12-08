@@ -5,6 +5,7 @@
 pub mod envelope;
 pub mod file_crypto;
 pub mod kdf;
+pub mod name_crypto;
 pub mod secure_bytes;
 
 pub use envelope::Envelope;

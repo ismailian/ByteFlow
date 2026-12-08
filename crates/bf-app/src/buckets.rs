@@ -126,6 +126,7 @@ impl BucketStores {
             log_warn!("clear bucket thumbs: {}", e.developer_message());
         }
         let _ = std::fs::remove_file(&self.encryption_state);
+        let _ = std::fs::remove_file(self.encryption_state.with_file_name(crate::masking::MASK_STATE_FILE));
         if let Err(e) = self.credentials.delete_all_master() {
             log_warn!("delete bucket keys: {}", e.developer_message());
         }

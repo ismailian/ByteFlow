@@ -93,6 +93,10 @@ struct UploadFlow {
     items: Vec<UploadItem>,
     prefix: String,
     stage: UploadStage,
+    /// Destination picker open (Review stage): folder being browsed.
+    browse: Option<String>,
+    folders: Option<Task<AppResult<Vec<String>>>>,
+    list: Vec<String>,
 }
 
 #[derive(Default)]
@@ -219,7 +223,7 @@ impl FilesPage {
             ctx.toasts.info("Only files can be uploaded here. Use Sync for folders.");
             return;
         }
-        self.upload = Some(UploadFlow { items, prefix, stage: UploadStage::Review });
+        self.upload = Some(UploadFlow { items, prefix, stage: UploadStage::Review, browse: None, folders: None, list: vec![] });
     }
 
     /// Native picker on a blocking thread so the UI keeps rendering.
@@ -244,7 +248,7 @@ impl FilesPage {
             for k in &selection {
                 if k.ends_with('/') {
                     let parent = bf_core::media::parent_prefix(k);
-                    for key in s.core.cache_db.object_keys_under(k).await.unwrap_or_default() {
+                    for key in s.stores.cache_db.object_keys_under(k).await.unwrap_or_default() {
                         plan.push((key.clone(), dir.join(local_rel(&key[parent.len()..]))));
                     }
                 } else {
@@ -1221,61 +1225,7 @@ impl FilesPage {
                 });
             }
             Modal::Move { keys, browse, folders, list } => {
-                let p = *pal(ui);
-                if folders.is_none() && list.is_empty() {
-                    let (c, b) = (session.core.cache_db.clone(), browse.clone());
-                    *folders = Some(ctx.task(async move { Ok(c.children_of(&b).await?.into_iter().filter(|e| e.is_folder).map(|e| e.key).collect()) }));
-                }
-                if let Some(r) = folders.as_ref().and_then(Task::poll) {
-                    *folders = None;
-                    *list = r.unwrap_or_default();
-                    list.sort();
-                    if list.is_empty() {
-                        list.push(String::new()); // sentinel: loaded, no subfolders
-                    }
-                }
-                ui.horizontal(|ui| {
-                    let up = !browse.is_empty();
-                    if widgets::icon_btn_ex(ui, icons::ARROW_UP, "Up one level", 30.0, false, up).clicked() {
-                        *browse = bf_core::media::parent_prefix(browse).to_string();
-                        list.clear();
-                    }
-                    ui.label(RichText::new(icons::FOLDER_OPEN).color(p.text_subtle));
-                    ui.add(egui::Label::new(RichText::new(if browse.is_empty() { "Bucket root".to_string() } else { format!("/{browse}") }).font(theme::medium(14.0)).color(p.text)).truncate());
-                });
-                ui.add_space(4.0);
-                egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(160.0).auto_shrink([false, false]).show(ui, |ui| {
-                        let mut go = None;
-                        let real: Vec<&String> = list.iter().filter(|f| !f.is_empty()).collect();
-                        if folders.is_some() {
-                            ui.add_space(12.0);
-                            ui.vertical_centered(|ui| ui.spinner());
-                        } else if real.is_empty() {
-                            ui.add_space(30.0);
-                            ui.vertical_centered(|ui| ui.label(RichText::new("No subfolders here").color(p.text_subtle)));
-                        }
-                        for f in real {
-                            let into_self = keys.iter().any(|k| k.ends_with('/') && f.starts_with(k.as_str()));
-                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), if into_self { Sense::hover() } else { Sense::click() });
-                            if resp.hovered() && !into_self {
-                                ui.painter().rect_filled(rect, CornerRadius::same(7), p.surface_2);
-                            }
-                            let alpha = if into_self { 0.4 } else { 1.0 };
-                            widgets::paint_file_tile(ui, egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0)), f, true);
-                            ui.painter().text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, bidi::visual(bf_core::media::leaf_name(f)), theme::regular(14.0), p.text.gamma_multiply(alpha));
-                            ui.painter().text(egui::pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, icons::CARET_RIGHT, theme::regular(14.0), p.text_subtle.gamma_multiply(alpha));
-                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                go = Some(f.clone());
-                            }
-                        }
-                        if let Some(g) = go {
-                            *browse = g;
-                            list.clear();
-                        }
-                    });
-                });
+                folder_browser(ui, ctx, session, browse, folders, list, keys);
                 widgets::modal_footer(ui, |ui| {
                     if ui.add(Btn::new(Kind::Primary, "Move here").icon(icons::ARROW_RIGHT)).clicked() {
                         let (ops, ks, dest) = (session.ops.clone(), keys.clone(), browse.clone());
@@ -1490,6 +1440,21 @@ impl FilesPage {
             let dismissed = widgets::modal(egui_ctx, spec, |ui| {
                 let p = *pal(ui);
                 match &mut flow.stage {
+                    UploadStage::Review if flow.browse.is_some() => {
+                        let browse = flow.browse.as_mut().unwrap();
+                        folder_browser(ui, ctx, session, browse, &mut flow.folders, &mut flow.list, &[]);
+                        widgets::modal_footer(ui, |ui| {
+                            if ui.add(Btn::new(Kind::Primary, "Upload here").icon(icons::CHECK)).clicked() {
+                                flow.prefix = flow.browse.take().unwrap_or_default();
+                                for it in flow.items.iter_mut() {
+                                    it.key = format!("{}{}", flow.prefix, bf_core::media::leaf_name(&it.key));
+                                }
+                            }
+                            if widgets::secondary(ui, "Back").clicked() {
+                                flow.browse = None;
+                            }
+                        });
+                    }
                     UploadStage::Review => {
                         if encrypt {
                             widgets::callout(ui, Tone::Success, icons::LOCK_SIMPLE, "Files are encrypted on this computer before they're uploaded.");
@@ -1550,6 +1515,10 @@ impl FilesPage {
                                 }
                                 if widgets::secondary(ui, "Cancel").clicked() {
                                     keep = false;
+                                }
+                                if ui.add(Btn::new(Kind::Ghost, "Change folder").icon(icons::FOLDER_OPEN)).clicked() {
+                                    flow.browse = Some(flow.prefix.clone());
+                                    flow.list.clear();
                                 }
                             });
                         });
@@ -1631,6 +1600,66 @@ impl FilesPage {
             self.upload = Some(flow);
         }
     }
+}
+
+/// Folder navigator shared by "Move to…" and the upload destination picker.
+/// `keys` ending in `/` are folders the user can't descend into (moving into itself).
+fn folder_browser(ui: &mut egui::Ui, ctx: &AppCtx, session: &Arc<Session>, browse: &mut String, folders: &mut Option<Task<AppResult<Vec<String>>>>, list: &mut Vec<String>, keys: &[String]) {
+    let p = *pal(ui);
+    if folders.is_none() && list.is_empty() {
+        let (c, b) = (session.stores.cache_db.clone(), browse.clone());
+        *folders = Some(ctx.task(async move { Ok(c.children_of(&b).await?.into_iter().filter(|e| e.is_folder).map(|e| e.key).collect()) }));
+    }
+    if let Some(r) = folders.as_ref().and_then(Task::poll) {
+        *folders = None;
+        *list = r.unwrap_or_default();
+        list.sort();
+        if list.is_empty() {
+            list.push(String::new()); // sentinel: loaded, no subfolders
+        }
+    }
+    ui.horizontal(|ui| {
+        let up = !browse.is_empty();
+        if widgets::icon_btn_ex(ui, icons::ARROW_UP, "Up one level", 30.0, false, up).clicked() {
+            *browse = bf_core::media::parent_prefix(browse).to_string();
+            list.clear();
+        }
+        ui.label(RichText::new(icons::FOLDER_OPEN).color(p.text_subtle));
+        ui.add(egui::Label::new(RichText::new(if browse.is_empty() { "Bucket root".to_string() } else { format!("/{browse}") }).font(theme::medium(14.0)).color(p.text)).truncate());
+    });
+    ui.add_space(4.0);
+    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(160.0).auto_shrink([false, false]).show(ui, |ui| {
+            let mut go = None;
+            let real: Vec<&String> = list.iter().filter(|f| !f.is_empty()).collect();
+            if folders.is_some() {
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| ui.spinner());
+            } else if real.is_empty() {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("No subfolders here").color(p.text_subtle)));
+            }
+            for f in real {
+                let into_self = keys.iter().any(|k| k.ends_with('/') && f.starts_with(k.as_str()));
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), if into_self { Sense::hover() } else { Sense::click() });
+                if resp.hovered() && !into_self {
+                    ui.painter().rect_filled(rect, CornerRadius::same(7), p.surface_2);
+                }
+                let alpha = if into_self { 0.4 } else { 1.0 };
+                widgets::paint_file_tile(ui, egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), vec2(26.0, 26.0)), f, true);
+                ui.painter().text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, bidi::visual(bf_core::media::leaf_name(f)), theme::regular(14.0), p.text.gamma_multiply(alpha));
+                ui.painter().text(egui::pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, icons::CARET_RIGHT, theme::regular(14.0), p.text_subtle.gamma_multiply(alpha));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    go = Some(f.clone());
+                }
+            }
+            if let Some(g) = go {
+                *browse = g;
+                list.clear();
+            }
+        });
+    });
 }
 
 /// The next unresolved conflict at or after `from`, or `Ready`.

@@ -151,6 +151,9 @@ impl EncryptionPage {
             });
 
             ui.add_space(8.0);
+            masking_card(ui, ctx, session);
+
+            ui.add_space(8.0);
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 widgets::section(ui, "Passphrase for files encrypted elsewhere");
@@ -175,7 +178,13 @@ impl EncryptionPage {
                 widgets::callout(ui, Tone::Warn, icons::WARNING, "Every app-encrypted object will be downloaded, decrypted and re-uploaded as plaintext. Then the key is deleted.");
                 widgets::modal_footer(ui, |ui| {
                     if widgets::danger(ui, true, "Remove encryption").clicked() {
-                        match session.encryption.remove_encryption() {
+                        // Masked names are sealed with this key: unmask first.
+                        let r = if session.masking.in_use() {
+                            Err(bf_core::AppFailure::conflict("Turn off name masking first, and wait until the bucket's names are back to normal."))
+                        } else {
+                            session.encryption.remove_encryption()
+                        };
+                        match r {
                             Ok(n) => ctx.toasts.info(format!("Decrypting {n} file(s).")),
                             Err(e) => ctx.toasts.error(message_for(&e)),
                         }
@@ -191,6 +200,48 @@ impl EncryptionPage {
             }
         }
     }
+}
+
+/// The two name-masking toggles and the background job's progress.
+fn masking_card(ui: &mut egui::Ui, ctx: &AppCtx, session: &Arc<Session>) {
+    let (enc, m) = (&session.encryption, &session.masking);
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        widgets::section(ui, "Name masking");
+        widgets::hint(ui, "Stores folders and files in the bucket under meaningless names, so a leaked bucket doesn't show what's valuable. The real names stay on this computer and, encrypted with your key, on each object: your passphrase restores them on any device.");
+        ui.add_space(4.0);
+        let (mut folders, mut files) = m.flags();
+        let can = enc.has_key() && enc.keys_loaded() && !enc.removing();
+        // Turning off always works; turning on needs the key.
+        let a = ui.add_enabled(can || folders, egui::Checkbox::new(&mut folders, "Mask folder names")).changed();
+        let b = ui.add_enabled(can || files, egui::Checkbox::new(&mut files, "Mask file names")).changed();
+        if (a || b)
+            && let Err(e) = m.set(folders, files)
+        {
+            ctx.toasts.error(message_for(&e));
+        }
+        if !enc.has_key() {
+            widgets::hint(ui, "Set an encryption key above to use name masking.");
+        }
+        let st = m.status();
+        if st.running {
+            ui.add_space(6.0);
+            let frac = if st.total > 0 { st.done as f32 / st.total as f32 } else { 0.0 };
+            let label = if st.total > 0 { format!("Updating names in the bucket · {} of {}", st.done, st.total) } else { "Checking the bucket…".into() };
+            widgets::progress(ui, frac, label);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        } else if let Some(e) = &st.last_error {
+            widgets::error_text(ui, e);
+        } else if let Some((key, why)) = st.failed.first() {
+            ui.add_space(6.0);
+            widgets::callout(ui, Tone::Warn, icons::WARNING, &format!("{} object(s) couldn't be updated, e.g. {}: {}", st.failed.len(), bidi::visual(key), why));
+            if ui.add(Btn::new(Kind::Secondary, "Try again").icon(icons::ARROW_CLOCKWISE)).clicked() {
+                m.kick();
+            }
+        } else if m.in_use() {
+            widgets::hint(ui, &format!("{} object(s) stored under masked names.", m.masker().masked_count()));
+        }
+    });
 }
 
 /// Rows shown at most (newest first); the header counts all of them.

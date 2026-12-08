@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::config::R2Config;
 use super::failure;
+use super::mask::{KeyMask, WriteTarget};
 use super::sigv4::{self, EMPTY_SHA256, Signer, UNSIGNED_PAYLOAD, uri_encode};
 use super::xml;
 use bf_core::{AppFailure, AppResult};
@@ -93,7 +94,12 @@ pub struct R2Client {
     host: String,
     bucket: String,
     clock: Arc<dyn Clock>,
+    /// Name masking: every key-taking method maps real ↔ bucket keys here.
+    mask: Option<Arc<dyn KeyMask>>,
 }
+
+/// Concurrent HEADs when restoring masked names during a listing.
+const RESTORE_CONCURRENCY: usize = 8;
 
 impl R2Client {
     pub fn new(cfg: &R2Config) -> AppResult<Self> {
@@ -134,7 +140,42 @@ impl R2Client {
             host,
             bucket: cfg.bucket.trim().to_string(),
             clock,
+            mask: None,
         })
+    }
+
+    pub fn with_mask(mut self, mask: Arc<dyn KeyMask>) -> Self {
+        self.mask = Some(mask);
+        self
+    }
+
+    /// Bucket key of the existing object at `real`.
+    fn r(&self, real: &str) -> String {
+        self.mask.as_ref().map_or_else(|| real.to_string(), |m| m.remote(real))
+    }
+
+    /// Bucket key and name attribute for writing `real`.
+    fn w(&self, real: &str) -> AppResult<WriteTarget> {
+        match &self.mask {
+            Some(m) => m.for_write(real),
+            None => Ok(WriteTarget { remote: real.to_string(), attr: None }),
+        }
+    }
+
+    /// Bucket key of an upload in progress at `real` (parts, complete, abort).
+    fn wk(&self, real: &str) -> String {
+        self.mask.as_ref().map_or_else(|| real.to_string(), |m| m.write_key(real))
+    }
+
+    /// A masked object reveals neither its name nor its type.
+    fn write_headers(t: &WriteTarget, content_type: Option<&str>) -> Vec<(String, String)> {
+        match &t.attr {
+            Some(a) => vec![
+                ("content-type".into(), "application/octet-stream".into()),
+                (bf_core::crypto::name_crypto::NAME_META_HEADER.into(), a.clone()),
+            ],
+            None => content_type.map(|ct| vec![("content-type".to_string(), ct.to_string())]).unwrap_or_default(),
+        }
     }
 
     /// `/<bucket>/<key>`, encoded once — used for both signing and the wire.
@@ -213,8 +254,48 @@ impl R2Client {
         parse_list(&text)
     }
 
-    /// Flat, paginated walk of everything under `prefix`.
+    /// Flat walk of everything under the real `prefix`, with real keys.
     pub async fn list_all(&self, prefix: &str, cancel: Option<&CancellationToken>) -> AppResult<Vec<ObjectInfo>> {
+        let Some(m) = self.mask.as_ref().filter(|m| m.active()) else { return self.list_all_raw(prefix, cancel).await };
+        // shortcut: while objects are being (un)masked one real folder spans several bucket prefixes,
+        // so list everything and filter; upgrade to per-prefix listing if big buckets get slow.
+        let raw = self.list_all_raw("", cancel).await?;
+        let present: std::collections::HashSet<String> = raw.iter().map(|o| o.key.clone()).collect();
+        let mut out: Vec<ObjectInfo> = Vec::with_capacity(raw.len());
+        let mut unknown = vec![];
+        for mut o in raw {
+            match m.real(&o.key) {
+                Some(real) => {
+                    o.key = real;
+                    out.push(o);
+                }
+                None => unknown.push(o),
+            }
+        }
+        // Restore: names this computer doesn't know come from each object's attribute.
+        use futures::StreamExt;
+        let restored: Vec<ObjectInfo> = futures::stream::iter(unknown)
+            .map(|mut o| async move {
+                let attr = self.head_attr(&o.key).await.ok().flatten();
+                if let Some(real) = m.learn(&o.key, attr).await {
+                    o.key = real;
+                }
+                o
+            })
+            .buffer_unordered(RESTORE_CONCURRENCY)
+            .collect()
+            .await;
+        out.extend(restored);
+        m.retain(&present);
+        // Two bucket keys for one real key (a write landed mid-masking): the newest wins.
+        out.sort_by(|a, b| a.key.cmp(&b.key).then(b.last_modified_ms.cmp(&a.last_modified_ms)));
+        out.dedup_by(|later, first| later.key == first.key);
+        out.retain(|o| o.key.starts_with(prefix));
+        Ok(out)
+    }
+
+    /// Flat, paginated walk of the bucket keys under `prefix` (no masking).
+    pub async fn list_all_raw(&self, prefix: &str, cancel: Option<&CancellationToken>) -> AppResult<Vec<ObjectInfo>> {
         let mut out = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -232,8 +313,14 @@ impl R2Client {
 
     // ------------------------------------------------------------- read --
 
+    /// A masked object's sealed name (`None` when it has none).
+    pub async fn head_attr(&self, remote: &str) -> AppResult<Option<String>> {
+        let resp = self.execute(Method::HEAD, Some(remote), vec![], vec![], None, EMPTY_SHA256, None).await?;
+        Ok(resp.headers().get(bf_core::crypto::name_crypto::NAME_META_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string))
+    }
+
     pub async fn head(&self, key: &str) -> AppResult<HeadInfo> {
-        let resp = self.execute(Method::HEAD, Some(key), vec![], vec![], None, EMPTY_SHA256, None).await?;
+        let resp = self.execute(Method::HEAD, Some(&self.r(key)), vec![], vec![], None, EMPTY_SHA256, None).await?;
         let h = resp.headers();
         let get = |n: &str| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
         Ok(HeadInfo {
@@ -250,7 +337,7 @@ impl R2Client {
     pub async fn get_range(&self, key: &str, start: u64, len: u64) -> AppResult<Bytes> {
         let range = format!("bytes={}-{}", start, start + len.max(1) - 1);
         let resp = self
-            .execute(Method::GET, Some(key), vec![], vec![("range".into(), range)], None, EMPTY_SHA256, None)
+            .execute(Method::GET, Some(&self.r(key)), vec![], vec![("range".into(), range)], None, EMPTY_SHA256, None)
             .await?;
         resp.bytes().await.map_err(|e| failure::from_transport(&e))
     }
@@ -258,7 +345,7 @@ impl R2Client {
     /// Streamed GET, optionally resuming from `from` (`Range: bytes=from-`).
     pub async fn get_stream(&self, key: &str, from: u64, cancel: Option<&CancellationToken>) -> AppResult<Response> {
         let headers = if from > 0 { vec![("range".into(), format!("bytes={from}-"))] } else { vec![] };
-        self.execute(Method::GET, Some(key), vec![], headers, None, EMPTY_SHA256, cancel).await
+        self.execute(Method::GET, Some(&self.r(key)), vec![], headers, None, EMPTY_SHA256, cancel).await
     }
 
     // ------------------------------------------------------------ write --
@@ -273,24 +360,20 @@ impl R2Client {
         cancel: Option<&CancellationToken>,
     ) -> AppResult<String> {
         let hash = sigv4::sha256_hex(&data);
-        let mut headers = vec![];
-        if let Some(ct) = content_type {
-            headers.push(("content-type".to_string(), ct.to_string()));
-        }
+        let t = self.w(key)?;
+        let headers = Self::write_headers(&t, content_type);
         let len = data.len() as u64;
         let resp = self
-            .execute(Method::PUT, Some(key), vec![], headers, Some((progress_body(data, progress), len)), &hash, cancel)
+            .execute(Method::PUT, Some(&t.remote), vec![], headers, Some((progress_body(data, progress), len)), &hash, cancel)
             .await?;
         Ok(etag_of(&resp))
     }
 
     pub async fn create_multipart(&self, key: &str, content_type: Option<&str>) -> AppResult<String> {
-        let mut headers = vec![];
-        if let Some(ct) = content_type {
-            headers.push(("content-type".to_string(), ct.to_string()));
-        }
+        let t = self.w(key)?;
+        let headers = Self::write_headers(&t, content_type);
         let resp = self
-            .execute(Method::POST, Some(key), vec![("uploads".into(), String::new())], headers, None, EMPTY_SHA256, None)
+            .execute(Method::POST, Some(&t.remote), vec![("uploads".into(), String::new())], headers, None, EMPTY_SHA256, None)
             .await?;
         let text = resp.text().await.map_err(|e| failure::from_transport(&e))?;
         let root = xml::parse(&text)?;
@@ -313,7 +396,7 @@ impl R2Client {
         let q = vec![("partNumber".into(), part_number.to_string()), ("uploadId".into(), upload_id.to_string())];
         let len = data.len() as u64;
         let resp = self
-            .execute(Method::PUT, Some(key), q, vec![], Some((progress_body(data, progress), len)), UNSIGNED_PAYLOAD, cancel)
+            .execute(Method::PUT, Some(&self.wk(key)), q, vec![], Some((progress_body(data, progress), len)), UNSIGNED_PAYLOAD, cancel)
             .await?;
         let etag = etag_of(&resp);
         if etag.is_empty() {
@@ -334,7 +417,7 @@ impl R2Client {
             ));
         }
         body.push_str("</CompleteMultipartUpload>");
-        let resp = self.post_xml(key, vec![("uploadId".into(), upload_id.into())], body).await?;
+        let resp = self.post_xml(&self.wk(key), vec![("uploadId".into(), upload_id.into())], body).await?;
         // S3 can return 200 with an <Error> body for Complete.
         let text = resp.text().await.map_err(|e| failure::from_transport(&e))?;
         if let Some((code, msg)) = xml::parse_error(&text) {
@@ -346,7 +429,7 @@ impl R2Client {
     /// Abort (avoids orphaned storage charges). A missing upload is success.
     pub async fn abort_multipart(&self, key: &str, upload_id: &str) -> AppResult<()> {
         match self
-            .execute(Method::DELETE, Some(key), vec![("uploadId".into(), upload_id.into())], vec![], None, EMPTY_SHA256, None)
+            .execute(Method::DELETE, Some(&self.wk(key)), vec![("uploadId".into(), upload_id.into())], vec![], None, EMPTY_SHA256, None)
             .await
         {
             Ok(_) | Err(AppFailure::NotFound { .. }) => Ok(()),
@@ -355,10 +438,25 @@ impl R2Client {
     }
 
     pub async fn copy_object(&self, src: &str, dst: &str) -> AppResult<()> {
+        let (from, t) = (self.r(src), self.w(dst)?);
+        if t.attr.is_none() && from == src && t.remote == dst {
+            return self.copy_raw(src, dst, None).await;
+        }
+        // The name (and so the attribute and type) changes with the key.
+        let ct = bf_core::media::content_type_for(dst);
+        self.copy_raw(&from, &t.remote, Some(Self::write_headers(&t, Some(ct)))).await
+    }
+
+    /// Server-side copy between bucket keys. `Some(headers)` replaces the
+    /// metadata (content type, name attribute) instead of copying it.
+    pub async fn copy_raw(&self, src: &str, dst: &str, replace: Option<Vec<(String, String)>>) -> AppResult<()> {
         let source = format!("/{}/{}", uri_encode(&self.bucket, true), uri_encode(src, false));
-        let resp = self
-            .execute(Method::PUT, Some(dst), vec![], vec![("x-amz-copy-source".into(), source)], None, EMPTY_SHA256, None)
-            .await?;
+        let mut headers = vec![("x-amz-copy-source".to_string(), source)];
+        if let Some(h) = replace {
+            headers.push(("x-amz-metadata-directive".into(), "REPLACE".into()));
+            headers.extend(h);
+        }
+        let resp = self.execute(Method::PUT, Some(dst), vec![], headers, None, EMPTY_SHA256, None).await?;
         let text = resp.text().await.map_err(|e| failure::from_transport(&e))?;
         if let Some((code, msg)) = xml::parse_error(&text) {
             return Err(failure::from_s3(200, Some(&code), &msg));
@@ -367,14 +465,39 @@ impl R2Client {
     }
 
     pub async fn delete_object(&self, key: &str) -> AppResult<()> {
-        match self.execute(Method::DELETE, Some(key), vec![], vec![], None, EMPTY_SHA256, None).await {
+        self.delete_raw(&self.r(key)).await?;
+        if let Some(m) = &self.mask {
+            m.forget(key);
+        }
+        Ok(())
+    }
+
+    pub async fn delete_raw(&self, remote: &str) -> AppResult<()> {
+        match self.execute(Method::DELETE, Some(remote), vec![], vec![], None, EMPTY_SHA256, None).await {
             Ok(_) | Err(AppFailure::NotFound { .. }) => Ok(()),
             Err(e) => Err(e),
         }
     }
 
-    /// Batch delete, ≤ 1000 keys per call. Returns the keys that failed.
+    /// Batch delete of real keys, ≤ 1000 per call. Returns the keys that failed.
     pub async fn delete_objects(&self, keys: &[String]) -> AppResult<Vec<DeleteError>> {
+        let Some(m) = &self.mask else { return self.delete_objects_raw(keys).await };
+        let remotes: std::collections::HashMap<String, &String> = keys.iter().map(|k| (m.remote(k), k)).collect();
+        let list: Vec<String> = remotes.keys().cloned().collect();
+        let mut failed = self.delete_objects_raw(&list).await?;
+        for e in &mut failed {
+            if let Some(real) = remotes.get(&e.key) {
+                e.key = (*real).clone();
+            }
+        }
+        let bad: std::collections::HashSet<&String> = failed.iter().map(|e| &e.key).collect();
+        for k in keys.iter().filter(|k| !bad.contains(k)) {
+            m.forget(k);
+        }
+        Ok(failed)
+    }
+
+    async fn delete_objects_raw(&self, keys: &[String]) -> AppResult<Vec<DeleteError>> {
         let mut failed = Vec::new();
         for batch in keys.chunks(DELETE_BATCH) {
             let mut body = String::from("<Delete><Quiet>true</Quiet>");
@@ -434,7 +557,7 @@ impl R2Client {
 
     /// Local-only presigned GET (share links, media streaming). No network.
     pub fn presign_get(&self, key: &str, ttl_secs: u64, content_disposition: Option<&str>) -> String {
-        let path = self.path_for(Some(key));
+        let path = self.path_for(Some(&self.r(key)));
         let extra: Vec<(String, String)> = content_disposition
             .map(|d| vec![("response-content-disposition".to_string(), d.to_string())])
             .unwrap_or_default();

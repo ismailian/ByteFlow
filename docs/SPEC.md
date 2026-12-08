@@ -1018,6 +1018,50 @@ the resolved `package_config.json`). **[DESKTOP]** It already works on all
 three desktop OSes. The desktop app should produce objects that the CLI and
 the mobile app can open, and the reverse.
 
+### 9.12 Name masking **[DESKTOP]** (`bf-app/src/masking.rs`)
+
+Hides folder and/or file names in the bucket, so a leaked bucket shows
+neither names nor which objects matter. **Requires an encryption key** (the
+masking key and the sealed names come from it).
+
+- **Two per-bucket toggles** on the Encryption page: *Mask folder names* and
+  *Mask file names*, stored in `name_masking.json` beside the encryption
+  state. The tree shape is kept: each segment is masked or real on its own
+  (`Taxes/2026/a.pdf` → `x7k2…/p9q1…/a.pdf`, `Taxes/2026/a8f3…`, or all three).
+- **Masked segment** = base32(HMAC-SHA256(maskKey, tag ‖ real prefix))[:128
+  bits], 26 chars `[a-z2-7]`; tag `d` for a folder, `f` for a file name;
+  `maskKey = HMAC-SHA256(master, "byteflow.v1.mask-key")` of the newest key
+  (the rotation target during a key change). Deterministic: one real path
+  always maps to one bucket key, so overwrites, multipart parts and resumed
+  uploads need no allocation state. Folder markers mask folder segments only.
+- **Name attribute** `x-amz-meta-bfn` on every masked object: base64url of
+  `"BFNAM1" ‖ kdf (as the v2 header) ‖ wrapLen ‖ wrap(nameKey, master,
+  AAD file.key) ‖ Envelope(u16 len ‖ path ‖ zero pad, nameKey, AAD
+  "byteflow.v1.name:<bucket key>")`. Padded to 128/512/2048/5632 bytes
+  (real paths ≤ 5630 bytes; fits R2's 8 KiB metadata limit). The key part
+  resolves exactly like a file header (§9.9), so the passphrase alone opens
+  every name. Masked objects are stored as `application/octet-stream`.
+- **Client boundary.** The app uses real keys everywhere; `R2Client` maps
+  them through `KeyMask` (reads: known name map, else identity; writes: the
+  map, else the masked key the toggles call for). Nothing above the client
+  knows about masking.
+- **Local map & one-time restore.** `name_masking.json` maps bucket key →
+  real key. Listing translates through it; a masked-looking key it doesn't
+  know is HEADed once, its attribute opened and the name recorded. After a
+  lost database that happens once per object, then the map serves. Until the
+  toggles are set on this computer, a restore also infers them from the
+  restored keys, so a new computer keeps masking new uploads. A full listing
+  drops names of objects that are gone.
+- **Background job** (`MaskService`) on a toggle, after a key change, and at
+  session start until a run finishes cleanly: list the bucket, per real key
+  keep the newest copy, server-side copy it to the bucket key the toggles
+  call for (replacing type + attribute), delete the old key; older duplicates
+  (a write that landed mid-job) are deleted. Objects with an active
+  encryption task are skipped and retried later. Progress and failures show
+  on the Encryption page.
+- **Removing encryption** is refused while masking is on or any masked name
+  remains: turn masking off and let the job finish first.
+
 ---
 
 ## 10. Media preview & thumbnails

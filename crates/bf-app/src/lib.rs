@@ -15,6 +15,7 @@ pub mod core;
 pub mod encryption;
 pub mod fileops;
 pub mod gdrive;
+pub mod masking;
 pub mod overview;
 pub mod prefs;
 pub mod session;
