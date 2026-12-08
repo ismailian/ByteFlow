@@ -196,6 +196,13 @@ section { scroll-margin-top: 80px; }
 .checks li { display: flex; gap: 12px; align-items: flex-start; font-size: 15.5px; }
 .checks .icon { width: 20px; height: 20px; margin-top: 2px; color: var(--success); stroke-width: 2.2; }
 .feature .shot { margin: 0; max-width: none; }
+.new { display: inline-block; vertical-align: middle; margin-left: 8px; padding: 2px 9px; border-radius: 999px; background: var(--primary-soft); color: var(--primary-text); font-size: 13px; font-weight: 600; letter-spacing: 0; }
+.mask-demo { display: grid; gap: 16px; padding: 22px; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shot-shadow); }
+.mask-col { display: grid; gap: 8px; min-width: 0; }
+.mask-col code { display: block; padding: 9px 12px; border-radius: 10px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; color: var(--text-subtle); }
+.mask-col.mine code { background: var(--primary-soft); color: var(--primary-text); font-weight: 500; }
+.mask-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.mask-head .icon { width: 16px; height: 16px; }
 
 /* -------------------------------------------------------- security grid -- */
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 48px; }

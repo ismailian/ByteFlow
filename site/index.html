@@ -151,6 +151,34 @@
 
       <div class="feature">
         <div class="feature-text reveal">
+          <h3>Hide what's in your bucket <span class="new">New</span></h3>
+          <p>Name masking stores your folders and files under meaningless names. With encryption on as well, someone who gets into the bucket sees neither your file names nor their contents, so nothing tells them which files are worth stealing. ByteFlow keeps showing the real names.</p>
+          <ul class="checks">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Mask folder names, file names, or both</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Existing files are renamed in the background, right inside the bucket</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Each file carries its real name, encrypted with your key, so your passphrase restores every name on a new computer</span></li>
+          </ul>
+        </div>
+        <div class="mask-demo reveal" role="img" aria-label="Side by side: ByteFlow shows Taxes/2026/return.pdf and other real names, while the bucket itself only holds random 26-letter names.">
+          <div class="mask-col">
+            <span class="mask-head"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg>In the bucket</span>
+            <code>ejrmlhyktfl2ikzgw5bufkv2cy/3p6bx5lpd7nxpa2spk3uwtseha/gtm4fdlnjed7c7vdf34gbwc66a</code>
+            <code>ejrmlhyktfl2ikzgw5bufkv2cy/3p6bx5lpd7nxpa2spk3uwtseha/uuiu5wdwiydo32wsxs7ugm5z74</code>
+            <code>6udpeuyyq3qvtv4ffs5khxo76u/3rajo4zgtbpmeusxc3fg5mwfma/d75brmmd4abx3c4vqrcahlpbbe</code>
+            <code>vcafb7l4pteh52qzqrdlexlh4e/7ycj4njir7rbihoe7ogeinyjvq</code>
+          </div>
+          <div class="mask-col mine">
+            <span class="mask-head"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>In ByteFlow</span>
+            <code>Taxes/2026/return.pdf</code>
+            <code>Taxes/2026/receipts.zip</code>
+            <code>Family/Passports/scan.jpg</code>
+            <code>Contracts/house-deed.pdf</code>
+          </div>
+        </div>
+      </div>
+
+      <div class="feature flip">
+        <div class="feature-text reveal">
           <h3>Transfers that survive anything</h3>
           <p>Large uploads go up in parts, several at a time, and pick up where they stopped after a dropped connection, a pause or a restart. Downloads resume too.</p>
           <ul class="checks">
@@ -168,7 +196,7 @@
         </div>
       </div>
 
-      <div class="feature flip">
+      <div class="feature">
         <div class="feature-text reveal">
           <h3>Sync folders and share links</h3>
           <p>Pair a folder on your computer with a folder in the bucket. ByteFlow shows what's new or changed, and uploads only what you approve. When you need to send something, create a link that expires on its own.</p>
@@ -187,7 +215,7 @@
         </div>
       </div>
 
-      <div class="feature">
+      <div class="feature flip">
         <div class="feature-text reveal">
           <h3>All your buckets, one vault</h3>
           <p>Connect as many R2 buckets as you like. After you unlock, pick one from your buckets and open it. Each bucket keeps its own listing, transfers, sync pairs, links and encryption keys.</p>
@@ -349,6 +377,10 @@
         <details>
           <summary>Does it need admin rights? What does uninstalling remove?<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></summary>
           <div><p>No admin rights are needed: ByteFlow installs for your user only. Uninstalling removes the program but keeps your vault, so a reinstall picks up where you left off. To erase the vault, use Settings → Danger zone.</p></div>
+        </details>
+        <details>
+          <summary>If someone gets into my bucket, what can they see?<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+          <div><p>With encryption and name masking both on: random names, file sizes and upload dates. File names, folder names, file types and contents are all hidden. The real names are kept on your computer and, encrypted, on each file, so only your passphrase can bring them back.</p></div>
         </details>
         <details>
           <summary>Is there a Mac or Linux version?<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></summary>
